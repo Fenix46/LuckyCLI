@@ -1,9 +1,17 @@
 # Knowledge-graph benchmark — real LLM, graph on vs off *
 
-> **\* Alpha, single run.** The graph is an early-stage feature and these numbers
-> come from **one** real session per mode — an indication, not a controlled
-> benchmark. Treat them as directional. A proper suite (multiple prompts, repeated
-> runs, exact token accounting) is on the roadmap.
+> **Reproducible benchmark harness:** run `scripts/bench-graph.ts` against any
+> configured provider or local model to measure Graph ON vs Graph OFF across 6
+> navigation tasks (tokens, tool calls, latency):
+>
+> ```bash
+> lucky graph build
+> npx tsx scripts/bench-graph.ts --provider ollama --model qwen2.5 --out bench-results.json
+> ```
+>
+> **\* Alpha, single run below.** The numbers below come from **one** real
+> session per mode — treat them as directional until multi-run results from
+> `scripts/bench-graph.ts` are published.
 
 Same agent (**GPT-5.4**), same prompt: *"Give me an overview of the project."* This
 is a broad, narrative task where the model wants to read the README and entry files

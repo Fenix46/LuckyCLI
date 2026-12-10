@@ -8,7 +8,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { luckyHomeDir } from "../config/paths.js";
 import { dirname, join } from "node:path";
 import type { CatalogSearchResult, CatalogServerDetail } from "./types.js";
 
@@ -31,7 +31,7 @@ export interface McpCatalogSource {
 }
 
 export function catalogCacheFilePath(): string {
-  return join(homedir(), ".luckycli", "mcp-catalog-cache.json");
+  return join(luckyHomeDir(), "mcp-catalog-cache.json");
 }
 
 export function loadCatalogCache(path = catalogCacheFilePath()): McpCatalogCacheData {

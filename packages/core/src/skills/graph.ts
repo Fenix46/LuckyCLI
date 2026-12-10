@@ -12,7 +12,7 @@
  */
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { luckyHomeDir } from "../config/paths.js";
 import { dirname, join, relative } from "node:path";
 import { normalizeSkillName, parseSkillFile } from "./skill-file.js";
 import {
@@ -73,7 +73,7 @@ export function findSkillFile(dir: string): string | undefined {
 
 /** Absolute path of the global skills root (`~/.luckycli/skills`). */
 export function skillsRootDir(): string {
-  return join(homedir(), ".luckycli", "skills");
+  return join(luckyHomeDir(), "skills");
 }
 
 /** Absolute path of the persisted skill-graph file. */

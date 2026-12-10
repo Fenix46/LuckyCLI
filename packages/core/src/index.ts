@@ -494,6 +494,7 @@ export {
 export type { EnvironmentInfo, PromptContext, PromptSection } from "./prompts/index.js";
 
 // Persistent config store.
+export { luckyHomeDir } from "./config/paths.js";
 export {
   DEFAULT_REASONING_EFFORT,
   DEFAULT_THINKING_ENABLED,

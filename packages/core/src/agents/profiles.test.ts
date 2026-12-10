@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { rmSync } from "node:fs";
+import { join } from "node:path";
 import {
+  agentsRootDir,
   deleteProfile,
   getProfile,
   listProfiles,
@@ -84,7 +86,7 @@ describe("agent profiles store", () => {
     created.push(name);
     saveProfile({ name, description: "x", provider: "claude", model: "claude-opus-4-8" });
     // Corrupt the file on disk; getProfile must return null, not throw.
-    const path = `${process.env.HOME}/.luckycli/agents/${sanitizeProfileName(name)}.json`;
+    const path = join(agentsRootDir(), `${sanitizeProfileName(name)}.json`);
     rmSync(path);
     expect(getProfile(name)).toBeNull();
   });

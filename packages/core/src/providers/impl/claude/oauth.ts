@@ -377,9 +377,15 @@ function ensureClaudeOAuthCa(): void {
     ...(process.env.NODE_EXTRA_CA_CERTS ? [process.env.NODE_EXTRA_CA_CERTS] : []),
     join(homedir(), "Library", "Preferences", "httptoolkit", "ca.pem"),
   ];
-  const extraCerts = extraCaPaths
-    .filter((path) => existsSync(path))
-    .map((path) => readFileSync(path, "utf8"));
+  const extraCerts: string[] = [];
+  for (const path of extraCaPaths) {
+    if (!existsSync(path)) continue;
+    try {
+      extraCerts.push(readFileSync(path, "utf8"));
+    } catch {
+      // Ignore unreadable CA paths (e.g. restricted sandbox or missing permissions).
+    }
+  }
 
   if (!extraCerts.length || !tls.setDefaultCACertificates || !tls.getCACertificates) return;
   tls.setDefaultCACertificates([...tls.getCACertificates("default"), ...extraCerts]);

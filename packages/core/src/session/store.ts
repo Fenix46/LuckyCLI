@@ -20,7 +20,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { luckyHomeDir } from "../config/paths.js";
 import { join, resolve } from "node:path";
 import type { Message, ProviderId, TokenUsage } from "../providers/types.js";
 import { CheckpointSchema, type Checkpoint } from "../workflow/types.js";
@@ -109,7 +109,7 @@ export function resumeCacheHints(
 }
 
 export function sessionsDirPath(): string {
-  return join(homedir(), ".luckycli", "sessions");
+  return join(luckyHomeDir(), "sessions");
 }
 
 export function sessionFilePath(id: string): string {
