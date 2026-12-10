@@ -14,7 +14,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { luckyHomeDir } from "./paths.js";
 import { join } from "node:path";
 import type { McpServerConfig } from "../mcp/types.js";
 import type { ProviderCredentials, ProviderId } from "../providers/types.js";
@@ -92,17 +92,15 @@ export interface ProjectRecord {
   graphBuiltAt?: string;
 }
 
-const CONFIG_DIR = join(homedir(), ".luckycli");
-const CONFIG_FILE = join(CONFIG_DIR, "config.json");
-
 export function configFilePath(): string {
-  return CONFIG_FILE;
+  return join(luckyHomeDir(), "config.json");
 }
 
 export function loadStoredConfig(): StoredConfig {
   try {
-    if (!existsSync(CONFIG_FILE)) return {};
-    return JSON.parse(readFileSync(CONFIG_FILE, "utf8")) as StoredConfig;
+    const file = configFilePath();
+    if (!existsSync(file)) return {};
+    return JSON.parse(readFileSync(file, "utf8")) as StoredConfig;
   } catch {
     return {};
   }
@@ -117,15 +115,16 @@ export function loadStoredConfig(): StoredConfig {
  * losing every saved credential with no error surfaced to the user.
  */
 export function saveStoredConfig(cfg: StoredConfig): void {
-  mkdirSync(CONFIG_DIR, { recursive: true });
-  const tmp = join(CONFIG_DIR, `.config.${process.pid}.${Date.now()}.tmp`);
+  const dir = luckyHomeDir();
+  mkdirSync(dir, { recursive: true });
+  const tmp = join(dir, `.config.${process.pid}.${Date.now()}.tmp`);
   writeFileSync(tmp, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
   try {
     chmodSync(tmp, 0o600);
   } catch {
     // best-effort on platforms without POSIX permissions
   }
-  renameSync(tmp, CONFIG_FILE);
+  renameSync(tmp, join(dir, "config.json"));
 }
 
 /**

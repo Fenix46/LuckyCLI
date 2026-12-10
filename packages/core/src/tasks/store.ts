@@ -28,7 +28,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { luckyHomeDir } from "../config/paths.js";
 import { join } from "node:path";
 import { z } from "zod";
 
@@ -99,7 +99,7 @@ export function sanitizePathComponent(input: string): string {
 
 /** Root directory holding every task list. */
 export function tasksRootDir(): string {
-  return join(homedir(), ".luckycli", "tasks");
+  return join(luckyHomeDir(), "tasks");
 }
 
 /** Directory holding the task files for a given task list id. */

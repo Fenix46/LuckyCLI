@@ -16,7 +16,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { luckyHomeDir } from "../config/paths.js";
 import { dirname, join } from "node:path";
 import type {
   OAuthClientInformationFull,
@@ -38,7 +38,7 @@ export interface McpAuthStore {
 }
 
 export function mcpAuthFilePath(): string {
-  return join(homedir(), ".luckycli", "mcp-auth.json");
+  return join(luckyHomeDir(), "mcp-auth.json");
 }
 
 export function loadMcpAuthStore(path = mcpAuthFilePath()): McpAuthStore {

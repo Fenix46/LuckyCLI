@@ -24,7 +24,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { luckyHomeDir } from "../config/paths.js";
 import { join } from "node:path";
 import { z } from "zod";
 import { PROVIDER_CATALOG } from "../providers/catalog.js";
@@ -59,7 +59,7 @@ export function sanitizeProfileName(input: string): string {
 
 /** Root directory holding every agent profile. */
 export function agentsRootDir(): string {
-  return join(homedir(), ".luckycli", "agents");
+  return join(luckyHomeDir(), "agents");
 }
 
 function profileFilePath(name: string): string {
