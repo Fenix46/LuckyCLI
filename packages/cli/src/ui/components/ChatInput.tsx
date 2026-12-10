@@ -1,6 +1,15 @@
 import { useInput } from "../../vendor/ink-compat.js";
 import React, { useEffect, useRef, useState } from "react";
-import { deleteWordLeft, wordLeft, wordRight } from "../lib/line-edit.js";
+import {
+  cursorDown,
+  cursorUp,
+  deleteForward,
+  deleteWordLeft,
+  lineEnd,
+  lineStart,
+  wordLeft,
+  wordRight,
+} from "../lib/line-edit.js";
 import { PromptBlock } from "./PromptBlock.js";
 import {
   countLines,
@@ -74,6 +83,17 @@ export function ChatInput({
   useInput((input, key) => {
     if (!active) return;
     if (key.upArrow || key.downArrow) {
+      // Multi-line prompt navigation takes priority while inside a multi-line
+      // draft; only fall through to history recall at the top/bottom edge.
+      if (value.includes("\n")) {
+        const moved = key.upArrow
+          ? cursorUp(value, cursorOffset)
+          : cursorDown(value, cursorOffset);
+        if (moved !== null) {
+          setCursorOffset(moved);
+          return;
+        }
+      }
       if (!historyEnabled || history.length === 0) return;
       const navigating = historyIndex !== null;
       if (key.upArrow) {
@@ -131,6 +151,22 @@ export function ChatInput({
     }
     if (key.ctrl && input === "e") {
       setCursorOffset(value.length);
+      return;
+    }
+    if (key.home) {
+      setCursorOffset((offset) => lineStart(value, offset));
+      return;
+    }
+    if (key.end) {
+      setCursorOffset((offset) => lineEnd(value, offset));
+      return;
+    }
+    if (key.ctrl && input === "d") {
+      const next = deleteForward(value, cursorOffset);
+      if (next.text !== value) {
+        setHistoryIndex(null);
+        onChange(next.text);
+      }
       return;
     }
     if (key.ctrl && input === "u") {

@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { deleteWordLeft, wordLeft, wordRight } from "./line-edit.js";
+import {
+  cursorDown,
+  cursorUp,
+  deleteForward,
+  deleteWordLeft,
+  lineEnd,
+  lineStart,
+  wordLeft,
+  wordRight,
+} from "./line-edit.js";
 
 describe("line-edit word primitives", () => {
   const text = "fix the  parser bug";
@@ -34,5 +43,22 @@ describe("line-edit word primitives", () => {
   it("clamps offsets outside the text", () => {
     expect(wordLeft("ab", 99)).toBe(0);
     expect(wordRight("ab", -1)).toBe(2);
+  });
+
+  it("moves cursor up and down across multi-line prompts", () => {
+    const multi = "first line\nhi\nthird line";
+    expect(cursorUp(multi, 4)).toBeNull();
+    expect(cursorDown(multi, 4)).toBe(13); // clamped to end of "hi"
+    expect(cursorDown(multi, 13)).toBe(16); // column 2 on "third line"
+    expect(cursorUp(multi, 18)).toBe(13); // clamped to end of "hi"
+    expect(cursorDown(multi, 18)).toBeNull();
+  });
+
+  it("finds line start/end and deletes forward", () => {
+    const multi = "abc\ndef\nghi";
+    expect(lineStart(multi, 5)).toBe(4);
+    expect(lineEnd(multi, 5)).toBe(7);
+    expect(deleteForward("abc", 1)).toEqual({ text: "ac", offset: 1 });
+    expect(deleteForward("abc", 3)).toEqual({ text: "abc", offset: 3 });
   });
 });

@@ -44,11 +44,15 @@ export function StatusFooter({
   mcp?: { connected: number; total: number; pending: boolean };
 }): React.JSX.Element {
   const ctx = contextFooter(contextStatus);
-  const settings = [
-    model,
-    effort ? `effort ${effort}` : undefined,
-    thinking ? `thinking ${thinking}` : undefined,
-  ].filter(Boolean);
+  const compact = width < 72;
+  const settings = compact
+    ? [model].filter(Boolean)
+    : [
+        model,
+        effort ? `effort ${effort}` : undefined,
+        thinking ? `thinking ${thinking}` : undefined,
+      ].filter(Boolean);
+  const showUsage = !compact && Boolean(usage);
   return (
     <Box width={width} marginTop={1} paddingX={1} overflow="hidden">
       <Box flexDirection="row" flexShrink={0} paddingRight={3}>
@@ -61,7 +65,7 @@ export function StatusFooter({
       <Box flexDirection="row" flexShrink={1}>
         <Text wrap="truncate-end">
           {queued ? <Text color={theme.warning}>{`${queued} queued   `}</Text> : null}
-          {mcp ? (
+          {mcp && !compact ? (
             <Text color={theme.subtle}>
               {mcp.pending
                 ? `mcp connecting…   `
@@ -76,7 +80,7 @@ export function StatusFooter({
             </Text>
           ) : null}
           <Text color={theme.muted}>{ctx.label}</Text>
-          {usage ? <Text color={theme.muted}>{`   ${usage}`}</Text> : null}
+          {showUsage ? <Text color={theme.muted}>{`   ${usage}`}</Text> : null}
           {settings.length > 0 ? (
             <Text color={theme.subtle}>{`   ${settings.join(` ${GLYPH.dot} `)}`}</Text>
           ) : null}
