@@ -81,6 +81,11 @@ jobs:
           shasum -a 256 lucky-* > SHA256SUMS
           cat SHA256SUMS
 
+      - name: Generate Homebrew formula
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: npx tsx scripts/homebrew-formula.ts --version "$TAG" --checksums dist-bin/SHA256SUMS --out dist-bin/lucky.rb
+
       - name: Generate changelog
         id: changelog
         uses: orhun/git-cliff-action@v4
