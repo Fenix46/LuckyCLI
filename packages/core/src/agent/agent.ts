@@ -25,13 +25,11 @@ import type {
   ToolResult,
 } from "../tools/types.js";
 import type { PlanDecision, PlanProposal } from "./plan.js";
-import { buildSummarizationPrompt } from "../prompts/index.js";
 import {
   resolveVerificationCommands,
   runVerification,
   runVerificationCommand,
 } from "../workflow/verify.js";
-import type { VerificationResult } from "../workflow/types.js";
 import type { AgentEvent, CompactionResult, ContextStatus } from "./types.js";
 import { ReadLedger } from "../tools/read-ledger.js";
 import { FileStateLedger } from "../tools/file-state.js";
@@ -39,20 +37,53 @@ import { classifyCommandSemantics } from "../tools/builtin/exec.js";
 import { classifyPowerShellCommandSemantics } from "../tools/builtin/powershell.js";
 import { ownershipOverlaps } from "../agents/ownership.js";
 import type { HookResult, HookRunner } from "../hooks/types.js";
+import {
+  AUTO_CHECK_OUTPUT_LINES,
+  AUTO_CHECK_TIMEOUT_MS,
+  INTERRUPTED_MARKER,
+  MAX_AUTO_CHECKS,
+  MAX_REPEATED_TOOL_FAILURES,
+  MAX_STOP_HOOK_RUNS,
+  MAX_TRANSIENT_RETRIES,
+  OUTPUT_BATCH_MS,
+  PLAN_MODE_PROMPT,
+  TRANSIENT_RETRY_BACKOFF_MS,
+  contextWindowFromError,
+  formatVerificationResult,
+  hookContext,
+  hookReason,
+  isAbortError,
+  isContextOverflowError,
+  isTransientError,
+  sleep,
+  type VerificationMode,
+} from "./helpers.js";
+import {
+  CHARS_PER_TOKEN,
+  DEFAULT_MAX_CONTEXT_TOKENS,
+  IN_PROGRESS_NOTE,
+  MAX_CHARS_PER_TOKEN,
+  MIN_CALIBRATION_CHARS,
+  MIN_CHARS_PER_TOKEN,
+  MIN_SUMMARY_CHUNK_CHARS,
+  PRUNE_AT_RATIO,
+  RECOMPACT_GROWTH_RATIO,
+  RESUME_COMPACT_MIN_TOKENS,
+  SUMMARY_INPUT_MAX_TOKENS,
+  SUMMARY_INPUT_WINDOW_SHARE,
+  TURN_SPLIT_MIN_SHARE,
+  buildContextStatus,
+  computeUsableInputTokens,
+  findCurrentTurnSplit,
+  findRecentTurnStart,
+  lastUserIndex,
+  pruneToolResultsInHistory,
+  selectSummarizationModel,
+  summarizeTranscript,
+  transcriptChars,
+} from "./compaction.js";
 
-const INTERRUPTED_MARKER = "[Request interrupted by user]";
-const MAX_STOP_HOOK_RUNS = 3;
-const PLAN_MODE_PROMPT = `# Plan mode
-Plan mode is on. Do not edit files, run mutating commands, or change the workspace. Explore with read-only tools and read-only shell commands, resolve open questions with ask_user, then call present_plan. When the user accepts the plan, plan mode ends and you can implement its tasks. If they ask for changes, revise the plan and present it again.`;
-// Compaction summaries are a mechanical, low-stakes task: run them on the
-// cheapest model the provider exposes rather than the (possibly Opus-class)
-// model driving the conversation. Falls back to the main model if the provider
-// has no cheaper option.
-const SUMMARIZATION_MODEL_BY_PROVIDER: Record<string, string> = {
-  claude: "claude-haiku-4-5-20251001",
-  "openai-oauth": "gpt-6-luna",
-  antigravity: "gemini-3.8-flash-low",
-};
+export type { VerificationMode };
 
 export interface AgentConfig {
   provider: IProvider;
@@ -1298,44 +1329,14 @@ export class Agent {
    * Returns the estimated number of tokens freed.
    */
   private pruneOldToolResults(): number {
-    const positions: Array<{ message: number; part: number }> = [];
-    this.history.forEach((message, m) => {
-      message.content.forEach((part, p) => {
-        if (part.type === "tool_result") positions.push({ message: m, part: p });
-      });
-    });
-    const candidates = positions.slice(0, Math.max(0, positions.length - KEEP_RECENT_TOOL_RESULTS)).filter(({ message, part }) => {
-      const block = this.history[message]?.content[part];
-      return block?.type === "tool_result" && block.content.length > PRUNE_MIN_RESULT_CHARS && !block.content.startsWith(PRUNED_PREFIX);
-    });
-    let freedChars = 0;
-    const clearedCalls: string[] = [];
-    for (const { message, part } of candidates) {
-      const block = this.history[message]?.content[part];
-      if (block?.type === "tool_result") freedChars += block.content.length;
-    }
-    if (freedChars < PRUNE_MIN_BATCH_CHARS) return 0;
-
-    for (const { message, part } of candidates) {
-      const msg = this.history[message]!;
-      const block = msg.content[part];
-      if (block?.type !== "tool_result") continue;
-      clearedCalls.push(block.toolCallId);
-      const content = [...msg.content];
-      content[part] = {
-        ...block,
-        content: `${PRUNED_PREFIX} ${block.name} output (${block.content.length} chars) was cleared to save context. Call the tool again if you still need it.]`,
-      };
-      this.history[message] = { ...msg, content };
-    }
+    const { freedTokens, clearedCalls } = pruneToolResultsInHistory(this.history, this.charsPerToken);
+    if (freedTokens === 0) return 0;
     this.countCache = undefined;
     // A cleared read can no longer be pointed back to, and the model no
     // longer sees the content it would be editing.
     this.readLedger.forgetCalls(clearedCalls);
     this.fileState.forgetCalls(clearedCalls);
-    // No bookkeeping needed for the context estimate: it measures the
-    // transcript as it is now, so the shorter results already count.
-    return Math.round(freedChars / this.charsPerToken);
+    return freedTokens;
   }
 
   /**
@@ -1363,7 +1364,7 @@ export class Agent {
       splitIndex = findRecentTurnStart(this.history, 1);
     }
     const turnStart = lastUserIndex(this.history);
-    const stepSplit = opts.midTurn ? this.currentTurnSplit(turnStart) : -1;
+    const stepSplit = opts.midTurn ? findCurrentTurnSplit(this.history, turnStart) : -1;
     const useStepSplit =
       stepSplit > 0 &&
       (opts.deep ||
@@ -1431,60 +1432,17 @@ export class Agent {
     };
   }
 
-  /**
-   * Where to split the current turn: the start of its most recent steps, so
-   * older steps can be summarized. Always an assistant message, so every kept
-   * tool result still follows the call that produced it. -1 when the turn is
-   * too short to split.
-   */
-  private currentTurnSplit(turnStart: number): number {
-    if (turnStart < 0) return -1;
-    const steps: number[] = [];
-    for (let i = turnStart + 1; i < this.history.length; i++) {
-      if (this.history[i]?.role === "assistant") steps.push(i);
-    }
-    if (steps.length <= KEEP_RECENT_STEPS) return -1;
-    return steps[steps.length - KEEP_RECENT_STEPS]!;
-  }
-
-  /**
-   * Summarize a slice of the transcript. A slice too large for one request
-   * (e.g. compacting only after the provider already rejected the context as
-   * too long) is summarized in parts, each folding in the summary so far.
-   */
   private async summarizeMessages(messages: Message[], note?: string): Promise<string> {
-    const blocks = serializeForSummary(messages);
-    const budget = this.summaryInputBudgetChars();
-    let summary = "";
-    for (const chunk of chunkBlocks(blocks, budget)) {
-      summary = await this.summarizeChunk(chunk, summary, note);
-    }
-    return summary || "Earlier conversation was compacted, but the provider returned an empty summary.";
-  }
-
-  private async summarizeChunk(transcript: string, previous: string, note?: string): Promise<string> {
-    const intro = previous
-      ? `Summary of the conversation before the part below:\n${previous}\n\nThe conversation continues (fold it into one updated summary):\n\n`
-      : "";
-    const prompt = `${buildSummarizationPrompt()}${note ? `\n\n${note}` : ""}\n\n${intro}${transcript}`;
-    const model = this.summarizationModel();
-    // Deliberately no systemPrompt: the summarization prompt is self-contained,
-    // and the agent's system prompt (identity, tool-use, skills, environment —
-    // several thousand tokens) is both irrelevant to summarizing and unable to
-    // hit the cache here, since this request usually runs on a different,
-    // cheaper model and caches are model-scoped.
-    const response = await this.provider.generate(
-      [{ role: "user", content: [{ type: "text", text: prompt }] }],
-      {
-        model,
-        maxTokens: Math.min(2048, this.currentModelInfo().maxOutputTokens ?? 2048),
-      },
-    );
-    return response.content
-      .filter((part): part is TextPart => part.type === "text")
-      .map((part) => part.text)
-      .join("\n")
-      .trim();
+    return summarizeTranscript({
+      provider: this.provider,
+      model: selectSummarizationModel(this.provider, this.model),
+      ...(this.currentModelInfo().maxOutputTokens !== undefined
+        ? { maxOutputTokens: this.currentModelInfo().maxOutputTokens }
+        : {}),
+      messages,
+      budgetChars: this.summaryInputBudgetChars(),
+      ...(note !== undefined ? { note } : {}),
+    });
   }
 
   /** How much transcript one summarization request may carry, in chars. */
@@ -1494,18 +1452,6 @@ export class Agent {
     const window = usable ?? (this.compaction.maxContextTokens > 0 ? this.compaction.maxContextTokens : SUMMARY_INPUT_MAX_TOKENS);
     const tokens = Math.min(SUMMARY_INPUT_MAX_TOKENS, Math.floor(window * SUMMARY_INPUT_WINDOW_SHARE));
     return Math.max(MIN_SUMMARY_CHUNK_CHARS, Math.floor(tokens * this.charsPerToken));
-  }
-
-  /**
-   * The model used for compaction summaries: the provider's cheapest known
-   * model when available (and offered by this provider), else the main model.
-   */
-  private summarizationModel(): string {
-    const candidate = SUMMARIZATION_MODEL_BY_PROVIDER[this.provider.info.id];
-    if (candidate && this.provider.info.availableModels?.includes(candidate)) {
-      return candidate;
-    }
-    return this.model;
   }
 
   /**
@@ -1527,35 +1473,16 @@ export class Agent {
 
   private statusFor(usedTokens: number, tokenCounter: ContextStatus["tokenCounter"]): ContextStatus {
     const info = this.currentModelInfo();
-    const contextWindow = info.contextWindow;
-    const usableTokens = contextWindow ? this.usableInputTokens(contextWindow) : undefined;
-    const ratio = usableTokens ? usedTokens / usableTokens : undefined;
-    const usedPercentage = ratio !== undefined ? Math.min(100, Math.max(0, Math.round(ratio * 100))) : undefined;
-    const usage = this.lastUsage;
-    return {
+    const usableTokens = info.contextWindow ? this.usableInputTokens(info.contextWindow) : undefined;
+    return buildContextStatus({
       model: this.model,
-      ...(contextWindow !== undefined ? { contextWindow } : {}),
-      ...(info.maxInputTokens !== undefined ? { maxInputTokens: info.maxInputTokens } : {}),
-      ...(info.maxOutputTokens !== undefined ? { maxOutputTokens: info.maxOutputTokens } : {}),
-      ...(info.source ? { source: info.source } : {}),
-      tokenCounter,
+      info,
       usedTokens,
-      ...(usage
-        ? {
-            currentInputTokens: usage.inputTokens,
-            currentOutputTokens: usage.outputTokens,
-            currentCacheReadTokens: usage.cacheReadTokens ?? 0,
-            currentCacheWriteTokens: usage.cacheWriteTokens ?? 0,
-          }
-        : {}),
-      totalInputTokens: this.totalUsage.inputTokens,
-      totalOutputTokens: this.totalUsage.outputTokens,
-      totalCacheReadTokens: this.totalUsage.cacheReadTokens ?? 0,
-      totalCacheWriteTokens: this.totalUsage.cacheWriteTokens ?? 0,
+      tokenCounter,
       ...(usableTokens !== undefined ? { usableTokens } : {}),
-      ...(ratio !== undefined ? { ratio } : {}),
-      ...(usedPercentage !== undefined ? { usedPercentage, remainingPercentage: 100 - usedPercentage } : {}),
-    };
+      ...(this.lastUsage ? { lastUsage: this.lastUsage } : {}),
+      totalUsage: this.totalUsage,
+    });
   }
 
   /**
@@ -1584,241 +1511,11 @@ export class Agent {
   }
 
   private usableInputTokens(contextWindow: number): number {
-    const info = this.currentModelInfo();
-    if (info.maxInputTokens !== undefined) {
-      return info.maxInputTokens;
-    }
-    const reserved =
-      this.compaction.reservedOutputTokens ??
-      this.maxTokens ??
-      Math.min(20_000, info.maxOutputTokens ?? Math.floor(contextWindow * 0.1));
-    return Math.max(0, contextWindow - reserved);
+    return computeUsableInputTokens(
+      this.currentModelInfo(),
+      contextWindow,
+      this.compaction.reservedOutputTokens,
+      this.maxTokens,
+    );
   }
-}
-
-function formatVerificationResult(result: VerificationResult): string {
-  if (result.checks.length === 0) return "Verification not run: no trusted checks found.";
-  const checks = result.checks
-    .map((check) => `${check.id}: ${check.status}${check.exitCode !== undefined && check.exitCode !== null ? ` (exit ${check.exitCode})` : ""}`)
-    .join("\n");
-  return `Automatic verification ${result.status}.\n${checks}`;
-}
-
-/**
- * Whether an error is an aborted-request signal. Covers the standard
- * DOMException "AbortError" plus the common shapes SDKs throw on cancellation.
- */
-function isAbortError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const e = err as { name?: string; message?: string; code?: string };
-  if (e.name === "AbortError" || e.code === "ABORT_ERR") return true;
-  return typeof e.message === "string" && /\baborted?\b/i.test(e.message);
-}
-
-/** A resumed history at least this large (estimated) is compacted before its first turn. */
-const RESUME_COMPACT_MIN_TOKENS = 30_000;
-
-/**
- * Size of a transcript in chars, the unit of the agent's token estimates.
- * Images have no text, so each counts as a typical image's token cost;
- * opaque reasoning state is left out.
- */
-function transcriptChars(messages: Message[]): number {
-  let chars = 0;
-  for (const message of messages) {
-    for (const part of message.content) {
-      switch (part.type) {
-        case "text":
-          chars += part.text.length;
-          break;
-        case "tool_call":
-          chars += part.name.length + JSON.stringify(part.arguments).length;
-          break;
-        case "tool_result":
-          chars += part.content.length;
-          break;
-        case "image":
-          chars += IMAGE_CHARS;
-          break;
-        case "reasoning":
-          break;
-      }
-    }
-  }
-  return chars;
-}
-
-/** Default absolute compaction ceiling (see compaction.maxContextTokens). */
-const DEFAULT_MAX_CONTEXT_TOKENS = 160_000;
-// Old tool results are cleared once the context reaches this share of the
-// compaction trigger. The newest results always stay intact, only large ones
-// are cleared, and only when the batch frees a meaningful amount of text.
-const PRUNE_AT_RATIO = 0.5;
-const KEEP_RECENT_TOOL_RESULTS = 8;
-const PRUNE_MIN_RESULT_CHARS = 2_000;
-const PRUNE_MIN_BATCH_CHARS = 20_000;
-const PRUNED_PREFIX = "[Earlier";
-/** Default chars-per-token, until measured usage calibrates it. */
-const CHARS_PER_TOKEN = 4;
-// Bounds for the calibrated ratio: real tokenizers land around 3-4.5 on code
-// and prose; anything outside means a server's usage report is off, not that
-// the text is unusual.
-const MIN_CHARS_PER_TOKEN = 2;
-const MAX_CHARS_PER_TOKEN = 6;
-/** Smallest request (chars) whose usage is trusted to calibrate the ratio. */
-const MIN_CALIBRATION_CHARS = 4_000;
-/** Rough token cost of one image, in the chars unit of transcriptChars. */
-const IMAGE_CHARS = 1_500 * CHARS_PER_TOKEN;
-/** Steps of the current turn kept verbatim when compaction splits that turn. */
-const KEEP_RECENT_STEPS = 3;
-/**
- * Mid-turn, the older turns must hold at least this share of the transcript
- * for a turn-only compaction to be worth it; otherwise the current turn's
- * older steps are summarized too.
- */
-const TURN_SPLIT_MIN_SHARE = 0.3;
-/** Growth (share of the trigger) needed before compacting again in the same turn. */
-const RECOMPACT_GROWTH_RATIO = 0.25;
-/** Cap on the transcript one summarization request carries, in tokens. */
-const SUMMARY_INPUT_MAX_TOKENS = 100_000;
-/** Share of the usable window one summarization request may fill. */
-const SUMMARY_INPUT_WINDOW_SHARE = 0.5;
-const MIN_SUMMARY_CHUNK_CHARS = 8_000;
-const IN_PROGRESS_NOTE =
-  "The last user request in this transcript is still being worked on and will be repeated verbatim after your summary, followed by the most recent steps. Summarize the progress made on it so far: what was done, what was found, and what remains.";
-
-/** How many times a transient provider failure is retried per step. */
-const MAX_TRANSIENT_RETRIES = 2;
-// End-of-turn checks: at most this many per turn (a fix attempt each), each
-// bounded in time, handing back this much of the failing output.
-const MAX_AUTO_CHECKS = 2;
-const AUTO_CHECK_TIMEOUT_MS = 5 * 60 * 1000;
-const AUTO_CHECK_OUTPUT_LINES = 40;
-
-export type VerificationMode = "manual" | "after-edit" | "end-of-turn";
-// Minimum spacing between tool_output events for one call.
-const OUTPUT_BATCH_MS = 100;
-/** Base backoff for transient retries; doubles per attempt (500ms, 1s). */
-const TRANSIENT_RETRY_BACKOFF_MS = 500;
-/** Consecutive identical tool-call failures before the turn gives up. */
-const MAX_REPEATED_TOOL_FAILURES = 3;
-
-/**
- * Whether a provider error is worth a transparent retry: throttling (429),
- * server-side (5xx) and network-level failures are usually transient, while
- * 4xx validation/auth errors are deterministic and must surface immediately.
- */
-function isTransientError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
-  return /(^|\D)(429|5\d\d)(\D|$)|timeout|timed out|econnreset|etimedout|eai_again|network error|temporarily unavailable|overloaded|rate limit/i.test(
-    message,
-  );
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function findRecentTurnStart(messages: Message[], keepRecentTurns: number): number {
-  let seenUsers = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role !== "user") continue;
-    seenUsers += 1;
-    if (seenUsers === keepRecentTurns) return i;
-  }
-  return 0;
-}
-
-function lastUserIndex(messages: Message[]): number {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === "user") return i;
-  }
-  return -1;
-}
-
-/** One serialized block per message, numbered in transcript order. */
-function serializeForSummary(messages: Message[]): string[] {
-  return messages.map((message, index) => {
-    const content = message.content.map(serializePart).filter(Boolean).join("\n");
-    return `#${index + 1} ${message.role}\n${content}`;
-  });
-}
-
-/** Group serialized blocks into transcripts of at most `budget` chars each. */
-function chunkBlocks(blocks: string[], budget: number): string[] {
-  const chunks: string[] = [];
-  let current = "";
-  for (const raw of blocks) {
-    const block = truncate(raw, budget);
-    if (current && current.length + block.length + 2 > budget) {
-      chunks.push(current);
-      current = "";
-    }
-    current = current ? `${current}\n\n${block}` : block;
-  }
-  if (current) chunks.push(current);
-  return chunks;
-}
-
-/**
- * Whether a provider error says the request exceeded the model's context.
- * Covers the wordings of OpenAI, OpenAI-compatible servers (vLLM, llama.cpp,
- * LM Studio, gateways), Anthropic and Gemini.
- */
-function isContextOverflowError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
-  return /context[_ ]length[_ ]exceeded|maximum context length|context window|exceeds? (the )?(available |maximum )?context|context size|prompt is too long|input is too long|too many (input |prompt )?tokens|reduce the length of the (messages|prompt)|input token count.*exceeds/i.test(
-    message,
-  );
-}
-
-/** The context window an overflow error states, when it states one. */
-function contextWindowFromError(err: unknown): number | undefined {
-  const message = err instanceof Error ? err.message : String(err);
-  const patterns = [
-    /maximum context length is (\d+)/i,
-    /context (?:length|size|window)(?: of| is|:)? (\d+)/i,
-    /n_ctx(?:_slot)?["']?\s*[:=]\s*(\d+)/i,
-    /> ?(\d+) (?:tokens )?maximum/i,
-    /maximum (?:number of tokens allowed|input tokens?)(?: is)? \(?(\d+)/i,
-  ];
-  for (const pattern of patterns) {
-    const value = Number(pattern.exec(message)?.[1]);
-    if (Number.isFinite(value) && value >= MIN_LEARNED_CONTEXT_WINDOW) return value;
-  }
-  return undefined;
-}
-
-/** Smaller "windows" parsed from an error are more likely other numbers. */
-const MIN_LEARNED_CONTEXT_WINDOW = 1_024;
-
-function serializePart(part: ContentPart): string {
-  switch (part.type) {
-    case "text":
-      return truncate(part.text, 12_000);
-    case "tool_call":
-      return `tool_call ${part.name} ${truncate(JSON.stringify(part.arguments), 4_000)}`;
-    case "tool_result":
-      return `tool_result ${part.name} ${part.isError ? "(error) " : ""}${truncate(part.content, 8_000)}`;
-    case "image":
-      return `[image ${part.mimeType}, ${part.data.length} base64 chars omitted]`;
-    case "reasoning":
-      // Opaque provider state: nothing a summary could use.
-      return "";
-  }
-}
-
-function truncate(text: string, max: number): string {
-  if (text.length <= max) return text;
-  return `${text.slice(0, max)}\n[truncated ${text.length - max} chars during compaction]`;
-}
-
-/** A hook's block reason, with a neutral fallback when it gave none. */
-function hookReason(result: HookResult): string {
-  return result.reason?.trim() || "no reason given";
-}
-
-/** Wrap hook-provided text so the model can tell it apart from the user. */
-function hookContext(text: string): string {
-  return `<hook-context>\n${text}\n</hook-context>`;
 }
