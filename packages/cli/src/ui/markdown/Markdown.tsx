@@ -45,8 +45,29 @@ function MarkdownInner({ text, theme, width }: MarkdownProps): React.JSX.Element
           return (
             <Box key={blockIdx} flexDirection="column" marginTop={1}>
               <Text bold underline={level === 1} color={level >= 3 ? theme.muted : theme.text}>
-                {block.text}
+                {parseInlineMarkdown(block.text, theme)}
               </Text>
+            </Box>
+          );
+        }
+
+        if (block.type === "hr") {
+          return (
+            <Box key={blockIdx} marginY={1}>
+              <Text color={theme.subtle}>{"─".repeat(Math.max(12, Math.min(width, 60)))}</Text>
+            </Box>
+          );
+        }
+
+        if (block.type === "blockquote") {
+          return (
+            <Box key={blockIdx} flexDirection="row" paddingLeft={1}>
+              <Text color={theme.subtle}>│ </Text>
+              <Box flexShrink={1}>
+                <Text italic color={theme.muted}>
+                  {parseInlineMarkdown(block.text, theme)}
+                </Text>
+              </Box>
             </Box>
           );
         }

@@ -37,4 +37,10 @@ describe("parseMessageIntoBlocks", () => {
     expect(blocks.map((b) => b.type)).toEqual(["paragraph", "paragraph", "paragraph"]);
     expect(blocks[1]?.text).toBe("");
   });
+
+  it("recognizes blockquotes and horizontal rules", () => {
+    const blocks = parseMessageIntoBlocks("> quoted line\n---\n***");
+    expect(blocks.map((b) => b.type)).toEqual(["blockquote", "hr", "hr"]);
+    expect(blocks[0]?.text).toBe("quoted line");
+  });
 });

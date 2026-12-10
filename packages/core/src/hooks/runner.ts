@@ -150,11 +150,13 @@ function runCommandHandler(
     let settled = false;
     let timedOut = false;
 
+    const useProcessGroup = process.platform !== "win32";
     const child = spawn(handler.command, {
       shell: true,
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
+      detached: useProcessGroup,
     });
 
     const finish = (code: number | null, spawnError?: Error) => {
@@ -200,7 +202,17 @@ function runCommandHandler(
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
+      if (useProcessGroup && child.pid) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          child.kill("SIGKILL");
+        }
+      } else {
+        child.kill("SIGKILL");
+      }
+      // Settle immediately even if a grandchild inherited stdio descriptors.
+      finish(null);
     }, timeoutMs);
     timer.unref?.();
 
