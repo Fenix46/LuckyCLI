@@ -56,6 +56,7 @@ import {
 import { clampSelection, slashMenuAction } from "./lib/slash-menu.js";
 import { filterCommands } from "./lib/fuzzy.js";
 import { argumentCompletions } from "./lib/completions.js";
+import { listProjectFiles } from "./lib/project-files.js";
 import {
   buildTurnContent,
   formatImageRef,
@@ -565,8 +566,20 @@ export function App({
     emit: useCallback((item: Item) => setItems((prev) => [...prev, item]), []),
   });
 
+  // Project files for `@file` inline autocomplete (loaded once per cwd).
+  const [projectFiles, setProjectFiles] = useState<string[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void listProjectFiles(agent.workingDirectory).then((files) => {
+      if (!cancelled) setProjectFiles(files);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [agent.workingDirectory]);
+
   // Argument completions: only for commands whose value set the App already
-  // knows. The menu is dismissed on Esc and recomputed on every input change.
+  // knows, plus `@file` mentions in regular prompts.
   const completion = argumentCompletions(input, {
     themes: THEMES.map((theme) => ({ id: theme.id, name: theme.name })),
     models: [
@@ -576,6 +589,7 @@ export function App({
     skills: installedSkillNames,
     enabledSkills: skillCommandNames,
     mcpServers: Object.keys(mcpConfig),
+    files: projectFiles,
   });
   const showCompletionMenu = completion !== null && !completionDismissed;
   const completionIndexClamped = clampSelection(completion?.items.length ?? 0, completionIndex);

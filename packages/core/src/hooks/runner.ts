@@ -225,6 +225,9 @@ function runCommandHandler(
     child.on("error", (error) => finish(null, error));
     child.on("close", (code) => finish(code));
 
+    // A fast hook (e.g. `exit 2`) can close before reading stdin; ignore the
+    // resulting EPIPE so it never surfaces as an uncaught stream error.
+    child.stdin?.on("error", () => {});
     child.stdin?.end(`${JSON.stringify(input)}\n`);
   });
 }

@@ -4,6 +4,7 @@ import React from "react";
 import { PROVIDER_CATALOG, type ProviderId } from "@luckycli/core";
 import type { Theme } from "../themes.js";
 import { firstName, prettyCwd, truncateMiddle } from "../lib/format.js";
+import { detectGitBranch, hasProjectGraph } from "../lib/project-files.js";
 import { SHORTCUT_HINT } from "../lib/shortcuts.js";
 import { APP_VERSION } from "./constants.js";
 import { GLYPH } from "./kit.js";
@@ -35,8 +36,11 @@ export function IntroBanner({
   const name = firstName(os.userInfo().username);
   const providerName = PROVIDER_CATALOG[provider].displayName;
   const cardWidth = width !== undefined ? Math.min(width, 76) : 76;
+  const cwdRaw = process.cwd();
+  const branch = detectGitBranch(cwdRaw);
+  const graphReady = hasProjectGraph(cwdRaw);
   // Border + paddingX take 6 columns; keep the directory on one line.
-  const cwd = truncateMiddle(prettyCwd(process.cwd()), Math.max(12, cardWidth - 8));
+  const cwd = truncateMiddle(prettyCwd(cwdRaw), Math.max(12, cardWidth - 8));
   const narrow = width !== undefined && width < 56;
 
   return (
@@ -61,6 +65,17 @@ export function IntroBanner({
             {providerName} {GLYPH.dot} <Text color={theme.accent}>{model}</Text>
           </Text>
           <Text color={theme.muted} wrap="truncate-end">{cwd}</Text>
+          <Text color={theme.subtle} wrap="truncate-end">
+            {branch ? (
+              <>
+                git <Text color={theme.text}>{branch}</Text> {GLYPH.dot}{" "}
+              </>
+            ) : null}
+            graph{" "}
+            <Text color={graphReady ? theme.success : theme.muted}>
+              {graphReady ? "ready" : "not built (/graph)"}
+            </Text>
+          </Text>
         </Box>
       </Box>
       <Box paddingLeft={2} marginTop={1} flexDirection={narrow ? "column" : "row"} gap={narrow ? 0 : 3}>

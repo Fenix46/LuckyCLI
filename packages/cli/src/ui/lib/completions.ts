@@ -27,6 +27,8 @@ export interface CompletionContext {
   /** Enabled skills, for `/skill use`. */
   enabledSkills: string[];
   mcpServers: string[];
+  /** Project-relative file paths for `@file` mention completions. */
+  files?: string[];
 }
 
 function filter(items: Completion[], query: string): Completion[] {
@@ -48,6 +50,41 @@ function afterAction(rest: string, actions: readonly string[]): { action: string
   return null;
 }
 
+const MAX_FILE_COMPLETIONS = 12;
+
+function fileMentionCompletions(input: string, files: string[]): CompletionState | null {
+  const match = /(?:^|\s)@([^\s]*)$/.exec(input);
+  if (!match) return null;
+  const query = match[1] ?? "";
+  const atIndex = input.length - query.length - 1;
+  const q = query.toLowerCase();
+
+  const scored: Array<{ file: string; score: number }> = [];
+  for (const file of files) {
+    const lower = file.toLowerCase();
+    const base = lower.slice(lower.lastIndexOf("/") + 1);
+    if (!q) {
+      scored.push({ file, score: 1 });
+    } else if (base.startsWith(q)) {
+      scored.push({ file, score: 0 });
+    } else if (base.includes(q)) {
+      scored.push({ file, score: 1 });
+    } else if (lower.includes(q)) {
+      scored.push({ file, score: 2 });
+    }
+  }
+  if (scored.length === 0) return null;
+  scored.sort((a, b) => a.score - b.score || a.file.length - b.file.length || a.file.localeCompare(b.file));
+  const top = scored.slice(0, MAX_FILE_COMPLETIONS);
+  if (top.length === 1 && top[0]!.file === query) return null;
+
+  return {
+    items: top.map(({ file }) => ({ value: file })),
+    replaceFrom: atIndex,
+    query,
+  };
+}
+
 /**
  * Completions for the token under the cursor, or null when the input is not a
  * command with a known argument provider (or already holds an exact value).
@@ -56,7 +93,9 @@ export function argumentCompletions(
   input: string,
   context: CompletionContext,
 ): CompletionState | null {
-  if (!input.startsWith("/")) return null;
+  if (!input.startsWith("/")) {
+    return context.files?.length ? fileMentionCompletions(input, context.files) : null;
+  }
   const space = input.indexOf(" ");
   if (space === -1) return null;
   const command = input.slice(0, space);
