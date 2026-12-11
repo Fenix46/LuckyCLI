@@ -92,10 +92,21 @@ function FileDiffView({
         </Text>,
       );
     }
-    for (const [lineIndex, line] of hunk.lines.entries()) {
+    for (let lineIndex = 0; lineIndex < hunk.lines.length; lineIndex++) {
+      const line = hunk.lines[lineIndex]!;
       if (budget <= 0) {
         truncated += hunk.lines.length - lineIndex;
         break;
+      }
+      // Pair adjacent single del + add lines to highlight the exact intra-line
+      // changed span (makes small edits pop out immediately on long lines).
+      const prev = lineIndex > 0 ? hunk.lines[lineIndex - 1] : undefined;
+      const next = hunk.lines[lineIndex + 1];
+      let emphasis: [number, number] | undefined;
+      if (line.type === "del" && next?.type === "add" && prev?.type !== "del") {
+        emphasis = changedRange(clip(line.text, textWidth), clip(next.text, textWidth))[0];
+      } else if (line.type === "add" && prev?.type === "del" && next?.type !== "add") {
+        emphasis = changedRange(clip(prev.text, textWidth), clip(line.text, textWidth))[1];
       }
       budget--;
       rendered.push(
@@ -105,6 +116,7 @@ function FileDiffView({
           gutter={gutter}
           textWidth={textWidth}
           theme={theme}
+          {...(emphasis ? { emphasis } : {})}
         />,
       );
     }
@@ -136,11 +148,14 @@ function DiffLineView({
   gutter,
   textWidth,
   theme,
+  emphasis,
 }: {
   line: DiffHunk["lines"][number];
   gutter: number;
   textWidth: number;
   theme: Theme;
+  /** Optional [start, end) range within the clipped line text to emphasize. */
+  emphasis?: [number, number];
 }): React.JSX.Element {
   const lineNo = line.type === "del" ? line.oldLine : line.newLine;
   const no = String(lineNo ?? "").padStart(gutter);
@@ -155,16 +170,60 @@ function DiffLineView({
     );
   }
   const bg = line.type === "add" ? theme.diffAddedBg : theme.diffRemovedBg;
+  const accent = line.type === "add" ? theme.success : theme.error;
+  const pad = text.length < textWidth ? " ".repeat(textWidth - text.length) : "";
+  const hasEmphasis =
+    emphasis !== undefined && emphasis[1] > emphasis[0] && emphasis[0] < text.length;
   return (
     <Text>
       <Text color={theme.subtle}>{no} </Text>
       <Text backgroundColor={bg} color={theme.text}>
-        <Text backgroundColor={bg} color={line.type === "add" ? theme.success : theme.error}>{marker}</Text>
+        <Text backgroundColor={bg} color={accent}>{marker}</Text>
         {" "}
-        {padTo(text, textWidth)}
+        {hasEmphasis ? (
+          <>
+            {text.slice(0, emphasis[0])}
+            <Text backgroundColor={bg} color={accent} bold>
+              {text.slice(emphasis[0], emphasis[1])}
+            </Text>
+            {text.slice(emphasis[1])}
+          </>
+        ) : (
+          text
+        )}
+        {pad}
       </Text>
     </Text>
   );
+}
+
+/**
+ * Compute the [start, end) changed spans between an old and new line via
+ * common prefix/suffix matching. Returns undefined spans when the entire line
+ * changed (no useful intra-line focus).
+ */
+export function changedRange(
+  oldText: string,
+  newText: string,
+): [oldSpan: [number, number] | undefined, newSpan: [number, number] | undefined] {
+  let prefix = 0;
+  const minLen = Math.min(oldText.length, newText.length);
+  while (prefix < minLen && oldText[prefix] === newText[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    oldText[oldText.length - 1 - suffix] === newText[newText.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+  // If nothing is shared, the whole line is already highlighted by its background.
+  if (prefix === 0 && suffix === 0) return [undefined, undefined];
+  const oldEnd = oldText.length - suffix;
+  const newEnd = newText.length - suffix;
+  return [
+    oldEnd > prefix ? [prefix, oldEnd] : undefined,
+    newEnd > prefix ? [prefix, newEnd] : undefined,
+  ];
 }
 
 function isFullDeletion(diff: FileDiff): boolean {
@@ -174,8 +233,4 @@ function isFullDeletion(diff: FileDiff): boolean {
 function clip(text: string, max: number): string {
   const flat = text.replace(/\t/g, "  ");
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-}
-
-function padTo(text: string, width: number): string {
-  return text.length < width ? text + " ".repeat(width - text.length) : text;
 }

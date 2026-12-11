@@ -60,4 +60,23 @@ describe("argumentCompletions", () => {
   it("returns null when nothing matches", () => {
     expect(argumentCompletions("/theme nope", context)).toBeNull();
   });
+
+  it("completes @file mentions anywhere in a prompt, ranking filename matches first", () => {
+    const withFiles: CompletionContext = {
+      ...context,
+      files: [
+        "README.md",
+        "packages/core/src/agent/agent.ts",
+        "packages/core/src/agent/compaction.ts",
+        "packages/cli/src/ui/App.tsx",
+      ],
+    };
+    const state = argumentCompletions("check @agent", withFiles);
+    expect(state?.replaceFrom).toBe("check ".length);
+    expect(state?.items.map((i) => i.value)).toEqual([
+      "packages/core/src/agent/agent.ts",
+      "packages/core/src/agent/compaction.ts",
+    ]);
+    expect(argumentCompletions("email user@example.com", withFiles)).toBeNull();
+  });
 });

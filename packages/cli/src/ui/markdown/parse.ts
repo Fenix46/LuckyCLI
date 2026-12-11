@@ -1,7 +1,7 @@
 import { stringWidth } from "../../vendor/ink/stringWidth.js";
 
 export interface Block {
-  type: "paragraph" | "code" | "list" | "header" | "table";
+  type: "paragraph" | "code" | "list" | "header" | "table" | "blockquote" | "hr";
   text: string;
   codeLines?: string[];
   language?: string;
@@ -73,6 +73,23 @@ export function parseMessageIntoBlocks(text: string): Block[] {
         type: "header",
         text: headerMatch[2] ?? "",
         level: headerMatch[1]?.length ?? 1,
+      });
+      continue;
+    }
+
+    if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
+      blocks.push({
+        type: "hr",
+        text: "",
+      });
+      continue;
+    }
+
+    const quoteMatch = line.match(/^\s*>\s?(.*)$/);
+    if (quoteMatch) {
+      blocks.push({
+        type: "blockquote",
+        text: quoteMatch[1] ?? "",
       });
       continue;
     }
