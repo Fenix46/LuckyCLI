@@ -19,6 +19,8 @@ import {
   type Extraction,
   type GraphEdge,
   type GraphNode,
+  type ImportBinding,
+  type TypeReference,
   makeNodeId,
 } from "../types.js";
 import type { Extractor, ExtractorContext } from "./types.js";
@@ -72,6 +74,8 @@ function extractPython(ctx: ExtractorContext): Extraction {
   /** Local callables addressable by a bare `name()` call → node id. */
   const callables = new Map<string, string>();
   const callCandidates: CallCandidate[] = [];
+  const importBindings: ImportBinding[] = [];
+  const typeRefs: TypeReference[] = [];
 
   const fid = fileId(path);
   addNode({ id: fid, label: basename(path), kind: "file", sourceFile: path });
@@ -109,10 +113,26 @@ function extractPython(ctx: ExtractorContext): Extraction {
       switch (child.type) {
         case "import_statement":
         case "import_from_statement": {
-          for (const spec of importSpecifiers(child)) {
+          const specs = importSpecifiers(child);
+          for (const spec of specs) {
             const mid = moduleId(spec);
             addNode({ id: mid, label: spec, kind: "module", sourceFile: spec });
             addEdge({ source: fid, target: mid, relation: "imports", confidence: "EXTRACTED" });
+          }
+          if (child.type === "import_from_statement" && specs[0]) {
+            const spec = specs[0];
+            for (const part of child.namedChildren) {
+              if (!part || part === child.childForFieldName("module_name")) continue;
+              if (part.type === "dotted_name") {
+                importBindings.push({ fileId: fid, localName: part.text, importedName: part.text, specifier: spec });
+              } else if (part.type === "aliased_import") {
+                const orig = part.childForFieldName("name")?.text;
+                const alias = part.childForFieldName("alias")?.text ?? orig;
+                if (orig && alias) {
+                  importBindings.push({ fileId: fid, localName: alias, importedName: orig, specifier: spec });
+                }
+              }
+            }
           }
           break;
         }
@@ -136,6 +156,16 @@ function extractPython(ctx: ExtractorContext): Extraction {
           const name = child.childForFieldName("name")?.text;
           if (name) {
             const id = defineSymbol(name, "class", child, fid, name);
+            const supers = child.childForFieldName("superclasses");
+            for (const base of supers?.namedChildren ?? []) {
+              const targetName =
+                base?.type === "identifier"
+                  ? base.text
+                  : base?.type === "attribute"
+                    ? base.childForFieldName("attribute")?.text
+                    : undefined;
+              if (targetName) typeRefs.push({ sourceId: id, targetName, relation: "extends" });
+            }
             const body = child.childForFieldName("body");
             if (body) collect(body, id, name);
           }
@@ -221,7 +251,13 @@ function extractPython(ctx: ExtractorContext): Extraction {
   }
   calls(root, undefined, undefined, undefined);
 
-  return { nodes, edges, ...(callCandidates.length ? { callCandidates } : {}) };
+  return {
+    nodes,
+    edges,
+    ...(callCandidates.length ? { callCandidates } : {}),
+    ...(importBindings.length ? { importBindings } : {}),
+    ...(typeRefs.length ? { typeRefs } : {}),
+  };
 }
 
 export const pythonExtractor: Extractor = { language: "python", extract: extractPython };

@@ -17,6 +17,7 @@ import {
   type Extraction,
   type GraphEdge,
   type GraphNode,
+  type TypeReference,
   makeNodeId,
 } from "../types.js";
 import type { Extractor, ExtractorContext } from "./types.js";
@@ -40,6 +41,7 @@ function extractRust(ctx: ExtractorContext): Extraction {
   const seenEdges = new Set<string>();
   const callables = new Map<string, string>();
   const callCandidates: CallCandidate[] = [];
+  const typeRefs: TypeReference[] = [];
 
   const fid = fileId(path);
   addNode({ id: fid, label: basename(path), kind: "file", sourceFile: path });
@@ -104,9 +106,19 @@ function extractRust(ctx: ExtractorContext): Extraction {
           break;
         }
         case "impl_item": {
-          const typeName = child.childForFieldName("type")?.text;
+          const typeNode = child.childForFieldName("type");
+          const typeName = typeNode?.text?.replace(/<.*$/, "");
+          const traitNode = child.childForFieldName("trait");
+          const traitName = traitNode?.text?.replace(/<.*$/, "").split("::").pop();
           const body = child.childForFieldName("body");
           if (typeName) {
+            if (traitName) {
+              typeRefs.push({
+                sourceId: symbolId(path, typeName),
+                targetName: traitName,
+                relation: "implements",
+              });
+            }
             for (const m of body?.namedChildren ?? []) {
               if (m?.type !== "function_item") continue;
               const method = m.childForFieldName("name")?.text;
@@ -192,7 +204,12 @@ function extractRust(ctx: ExtractorContext): Extraction {
   }
   calls(root, undefined, undefined, undefined);
 
-  return { nodes, edges, ...(callCandidates.length ? { callCandidates } : {}) };
+  return {
+    nodes,
+    edges,
+    ...(callCandidates.length ? { callCandidates } : {}),
+    ...(typeRefs.length ? { typeRefs } : {}),
+  };
 }
 
 export const rustExtractor: Extractor = { language: "rust", extract: extractRust };

@@ -1,24 +1,15 @@
 /**
  * TypeScript / JavaScript / TSX extractor.
  *
- * Adapted from graphify's extract_js pattern (parse → walk → nodes+edges, then
- * a call-graph second pass for INFERRED `calls`), rewritten as a focused
- * LuckyCLI extractor instead of porting graphify's config-driven generic
- * machine. It emits:
- *   - one `file` node per source file,
- *   - `function` / `class` / `method` / `interface` symbol nodes,
- *   - `module` nodes for import specifiers,
+ * Emits:
+ *   - `file` node per source file,
+ *   - `function` / `class` / `method` / `interface` / `type` / `enum` nodes
+ *     with compact `signature` and `exported` metadata,
+ *   - `module` nodes + `imports` edges for imports AND barrel re-exports,
  *   - `defines` edges (file→symbol, class→method) — EXTRACTED,
- *   - `imports` edges (file→module) — EXTRACTED,
- *   - `calls` edges between symbols defined in the same file — INFERRED.
- *
- * Calls that don't resolve to a symbol in the same file are emitted as call
- * candidates (see CallCandidate) for the whole-graph cross-file resolution
- * pass: a bare `f()` naming no local callable (typically an imported function)
- * goes out hint-less, `obj.m()` is hinted with the parameter's declared type
- * when the receiver is a typed parameter (falling back to the identifier as
- * written, which covers `Type.m()` statics), and `this.m()` is resolved
- * directly within the enclosing class.
+ *   - `calls` edges (local INFERRED + cross-file `callCandidates`),
+ *   - `importBindings`, `reExports`, and `typeRefs` (`extends`, `implements`,
+ *     `new ClassName()` → `uses`) for import-aware whole-graph resolution.
  */
 import { basename } from "node:path";
 import type { Node } from "web-tree-sitter";
@@ -27,6 +18,9 @@ import {
   type Extraction,
   type GraphEdge,
   type GraphNode,
+  type ImportBinding,
+  type ReExport,
+  type TypeReference,
   makeNodeId,
 } from "../types.js";
 import type { Extractor, ExtractorContext } from "./types.js";
@@ -42,8 +36,8 @@ function moduleId(specifier: string): string {
   return makeNodeId(`module::${specifier}`);
 }
 
-/** The module specifier of an import_statement, sans quotes. */
-function importSpecifier(node: Node): string | undefined {
+/** The module specifier of an import_statement or re-export, sans quotes. */
+function moduleSpecifier(node: Node): string | undefined {
   const source = node.childForFieldName("source");
   if (!source) return undefined;
   const fragment = source.namedChildren.find((c) => c?.type === "string_fragment");
@@ -64,11 +58,51 @@ function paramTypes(fnNode: Node | null | undefined): Map<string, string> {
   for (const decl of params?.namedChildren ?? []) {
     if (decl?.type !== "required_parameter" && decl?.type !== "optional_parameter") continue;
     const pattern = decl.childForFieldName("pattern");
-    // type_annotation's named child is the type itself (its text includes the ": ").
     const type = decl.childForFieldName("type")?.namedChildren[0]?.text;
     if (pattern?.type === "identifier" && type) out.set(pattern.text, type);
   }
   return out;
+}
+
+/** Collapse whitespace and cap a compact one-line signature. */
+function compactSig(raw: string, max = 100): string {
+  const flat = raw.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+/** Build `(a: T, b?: U): R` for a function/method/arrow node. */
+function fnSignature(node: Node | null | undefined): string | undefined {
+  if (!node) return undefined;
+  const params = node.childForFieldName("parameters")?.text;
+  if (!params) return undefined;
+  const ret = node.childForFieldName("return_type")?.text ?? "";
+  return compactSig(`${params}${ret}`);
+}
+
+/** Extract bare identifier from a type/expression node (strips generics `Foo<T>` -> `Foo`). */
+function bareTypeName(node: Node | null | undefined): string | undefined {
+  if (!node) return undefined;
+  if (node.type === "identifier" || node.type === "type_identifier") return node.text;
+  if (node.type === "generic_type") {
+    return bareTypeName(node.childForFieldName("name") ?? node.namedChildren[0]);
+  }
+  if (node.type === "expression_with_type_arguments") {
+    return bareTypeName(node.namedChildren[0]);
+  }
+  return undefined;
+}
+
+function isExported(node: Node): boolean {
+  let cur: Node | null = node.parent;
+  while (cur) {
+    if (cur.type === "export_statement") return true;
+    if (cur.type === "lexical_declaration" || cur.type === "variable_declaration") {
+      cur = cur.parent;
+      continue;
+    }
+    break;
+  }
+  return false;
 }
 
 function extractTypeScript(ctx: ExtractorContext): Extraction {
@@ -77,9 +111,11 @@ function extractTypeScript(ctx: ExtractorContext): Extraction {
   const edges: GraphEdge[] = [];
   const seenNodes = new Set<string>();
   const seenEdges = new Set<string>();
-  /** Local callables addressable by a bare `name()` call → node id. */
   const callables = new Map<string, string>();
   const callCandidates: CallCandidate[] = [];
+  const importBindings: ImportBinding[] = [];
+  const reExports: ReExport[] = [];
+  const typeRefs: TypeReference[] = [];
 
   const fid = fileId(path);
   addNode({ id: fid, label: basename(path), kind: "file", sourceFile: path });
@@ -95,69 +131,205 @@ function extractTypeScript(ctx: ExtractorContext): Extraction {
     seenEdges.add(key);
     edges.push(edge);
   }
+  function addModuleImport(spec: string): void {
+    const mid = moduleId(spec);
+    addNode({ id: mid, label: spec, kind: "module", sourceFile: spec });
+    addEdge({ source: fid, target: mid, relation: "imports", confidence: "EXTRACTED" });
+  }
   function defineSymbol(
     name: string,
     kind: GraphNode["kind"],
     node: Node,
     parentId: string,
-    qualified = name,
+    opts: { qualified?: string; signature?: string; exported?: boolean } = {},
   ): string {
-    const id = symbolId(path, qualified);
-    addNode({ id, label: name, kind, sourceFile: path, sourceLocation: lineLabel(node) });
+    const id = symbolId(path, opts.qualified ?? name);
+    addNode({
+      id,
+      label: name,
+      kind,
+      sourceFile: path,
+      sourceLocation: lineLabel(node),
+      ...(opts.signature ? { signature: opts.signature } : {}),
+      ...(opts.exported ? { exported: true } : {}),
+    });
     addEdge({ source: parentId, target: id, relation: "defines", confidence: "EXTRACTED" });
     return id;
   }
 
-  // --- Pass 1: declarations (nodes + defines/imports edges) ------------------
+  // --- Pass 1: declarations, imports, re-exports, class heritage -------------
   function collect(node: Node): void {
     switch (node.type) {
       case "import_statement": {
-        const spec = importSpecifier(node);
+        const spec = moduleSpecifier(node);
         if (spec) {
-          const mid = moduleId(spec);
-          addNode({ id: mid, label: spec, kind: "module", sourceFile: spec });
-          addEdge({ source: fid, target: mid, relation: "imports", confidence: "EXTRACTED" });
+          addModuleImport(spec);
+          collectImportBindings(node, spec);
         }
         return;
       }
+      case "export_statement": {
+        const spec = moduleSpecifier(node);
+        if (spec) {
+          addModuleImport(spec);
+          collectReExports(node, spec);
+          return;
+        }
+        break;
+      }
       case "function_declaration": {
         const name = node.childForFieldName("name")?.text;
-        if (name) callables.set(name, defineSymbol(name, "function", node, fid));
+        if (name) {
+          const sig = fnSignature(node);
+          callables.set(
+            name,
+            defineSymbol(name, "function", node, fid, {
+              ...(sig ? { signature: sig } : {}),
+              exported: isExported(node),
+            }),
+          );
+        }
         break;
       }
       case "class_declaration": {
         const name = node.childForFieldName("name")?.text;
         if (name) {
-          const classNodeId = defineSymbol(name, "class", node, fid);
+          const classNodeId = defineSymbol(name, "class", node, fid, {
+            exported: isExported(node),
+          });
+          collectClassHeritage(node, classNodeId);
           const body = node.childForFieldName("body");
           for (const member of body?.namedChildren ?? []) {
             if (member?.type !== "method_definition") continue;
             const method = member.childForFieldName("name")?.text;
-            if (method) defineSymbol(method, "method", member, classNodeId, `${name}.${method}`);
+            if (method) {
+              const sig = fnSignature(member);
+              defineSymbol(method, "method", member, classNodeId, {
+                qualified: `${name}.${method}`,
+                ...(sig ? { signature: sig } : {}),
+              });
+            }
           }
         }
         break;
       }
       case "interface_declaration": {
         const name = node.childForFieldName("name")?.text;
-        if (name) defineSymbol(name, "interface", node, fid);
+        if (name) {
+          const ifaceId = defineSymbol(name, "interface", node, fid, {
+            exported: isExported(node),
+          });
+          for (const child of node.namedChildren) {
+            if (child?.type === "extends_type_clause") {
+              for (const t of child.namedChildren) {
+                const targetName = bareTypeName(t);
+                if (targetName) typeRefs.push({ sourceId: ifaceId, targetName, relation: "extends" });
+              }
+            }
+          }
+        }
+        break;
+      }
+      case "type_alias_declaration": {
+        const name = node.childForFieldName("name")?.text;
+        if (name) {
+          defineSymbol(name, "type", node, fid, { exported: isExported(node) });
+        }
+        break;
+      }
+      case "enum_declaration": {
+        const name = node.childForFieldName("name")?.text;
+        if (name) {
+          defineSymbol(name, "enum", node, fid, { exported: isExported(node) });
+        }
         break;
       }
       case "variable_declarator": {
         if (declaratorIsCallable(node)) {
           const name = node.childForFieldName("name")?.text;
-          if (name) callables.set(name, defineSymbol(name, "function", node, fid));
+          if (name) {
+            const sig = fnSignature(node.childForFieldName("value"));
+            callables.set(
+              name,
+              defineSymbol(name, "function", node, fid, {
+                ...(sig ? { signature: sig } : {}),
+                exported: isExported(node),
+              }),
+            );
+          }
         }
         break;
       }
     }
     for (const child of node.namedChildren) if (child) collect(child);
   }
+
+  function collectImportBindings(importNode: Node, spec: string): void {
+    const clause = importNode.namedChildren.find((c) => c?.type === "import_clause");
+    if (!clause) return;
+    for (const part of clause.namedChildren) {
+      if (!part) continue;
+      if (part.type === "identifier") {
+        importBindings.push({ fileId: fid, localName: part.text, importedName: "default", specifier: spec });
+      } else if (part.type === "namespace_import") {
+        const ident = part.namedChildren.find((c) => c?.type === "identifier");
+        if (ident) {
+          importBindings.push({ fileId: fid, localName: ident.text, importedName: "*", specifier: spec });
+        }
+      } else if (part.type === "named_imports") {
+        for (const item of part.namedChildren) {
+          if (item?.type !== "import_specifier") continue;
+          const importedName = item.childForFieldName("name")?.text;
+          const localName = item.childForFieldName("alias")?.text ?? importedName;
+          if (importedName && localName) {
+            importBindings.push({ fileId: fid, localName, importedName, specifier: spec });
+          }
+        }
+      }
+    }
+  }
+
+  function collectReExports(exportNode: Node, spec: string): void {
+    const clause = exportNode.namedChildren.find((c) => c?.type === "export_clause");
+    if (!clause) {
+      // `export * from "./x"` or `export * as ns from "./x"`.
+      const ns = exportNode.namedChildren.find((c) => c?.type === "namespace_export");
+      const exportedName = ns?.namedChildren.find((c) => c?.type === "identifier")?.text ?? "*";
+      reExports.push({ fileId: fid, specifier: spec, exportedName, originalName: "*" });
+      return;
+    }
+    for (const item of clause.namedChildren) {
+      if (item?.type !== "export_specifier") continue;
+      const originalName = item.childForFieldName("name")?.text;
+      const exportedName = item.childForFieldName("alias")?.text ?? originalName;
+      if (originalName && exportedName) {
+        reExports.push({ fileId: fid, specifier: spec, exportedName, originalName });
+      }
+    }
+  }
+
+  function collectClassHeritage(classNode: Node, classNodeId: string): void {
+    const heritage = classNode.namedChildren.find((c) => c?.type === "class_heritage");
+    if (!heritage) return;
+    for (const clause of heritage.namedChildren) {
+      if (!clause) continue;
+      if (clause.type === "extends_clause") {
+        for (const t of clause.namedChildren) {
+          const targetName = bareTypeName(t);
+          if (targetName) typeRefs.push({ sourceId: classNodeId, targetName, relation: "extends" });
+        }
+      } else if (clause.type === "implements_clause") {
+        for (const t of clause.namedChildren) {
+          const targetName = bareTypeName(t);
+          if (targetName) typeRefs.push({ sourceId: classNodeId, targetName, relation: "implements" });
+        }
+      }
+    }
+  }
+
   collect(root);
 
-  // --- Pass 2: call graph (INFERRED `calls` between local symbols) -----------
-  // Track the enclosing symbol id (and class name, so methods get the right
-  // qualified id) so each call is attributed to the function/method it sits in.
+  // --- Pass 2: call graph & instantiations (`new Foo()`) ---------------------
   function calls(
     node: Node,
     enclosing: string | undefined,
@@ -191,34 +363,41 @@ function extractTypeScript(ctx: ExtractorContext): Extraction {
         }
         break;
       }
+      case "new_expression": {
+        const ctor = node.childForFieldName("constructor");
+        const targetName = bareTypeName(ctor);
+        if (targetName) {
+          typeRefs.push({ sourceId: current ?? fid, targetName, relation: "uses" });
+        }
+        break;
+      }
       case "call_expression": {
         const callee = node.childForFieldName("function");
-        if (!current || !callee) break;
+        const callerId = current ?? fid;
+        if (!callee) break;
         if (callee.type === "identifier") {
           const target = callables.get(callee.text);
-          if (target && target !== current) {
-            addEdge({ source: current, target, relation: "calls", confidence: "INFERRED" });
+          if (target && target !== callerId) {
+            addEdge({ source: callerId, target, relation: "calls", confidence: "INFERRED" });
           } else if (!target) {
-            // No local callable with this name — typically an imported function.
-            callCandidates.push({ callerId: current, calleeName: callee.text });
+            callCandidates.push({ callerId, calleeName: callee.text });
           }
         } else if (callee.type === "member_expression") {
           const object = callee.childForFieldName("object");
           const name = callee.childForFieldName("property")?.text;
           if (!name) break;
           if (object?.type === "this") {
-            // this.m() — same class, resolvable locally.
             if (className) {
               const target = symbolId(path, `${className}.${name}`);
-              if (seenNodes.has(target) && target !== current) {
-                addEdge({ source: current, target, relation: "calls", confidence: "INFERRED" });
+              if (seenNodes.has(target) && target !== callerId) {
+                addEdge({ source: callerId, target, relation: "calls", confidence: "INFERRED" });
               }
             }
           } else {
             const receiverHint =
               object?.type === "identifier" ? (locals.get(object.text) ?? object.text) : undefined;
             callCandidates.push({
-              callerId: current,
+              callerId,
               calleeName: name,
               ...(receiverHint ? { receiverHint } : {}),
             });
@@ -231,7 +410,14 @@ function extractTypeScript(ctx: ExtractorContext): Extraction {
   }
   calls(root, undefined, undefined, new Map());
 
-  return { nodes, edges, ...(callCandidates.length ? { callCandidates } : {}) };
+  return {
+    nodes,
+    edges,
+    ...(callCandidates.length ? { callCandidates } : {}),
+    ...(importBindings.length ? { importBindings } : {}),
+    ...(reExports.length ? { reExports } : {}),
+    ...(typeRefs.length ? { typeRefs } : {}),
+  };
 }
 
 export const typescriptExtractor: Extractor = {

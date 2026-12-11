@@ -20,7 +20,7 @@
  * project has no graph.
  */
 import { statSync } from "node:fs";
-import { callersOf, calleesOf, resolveNodes } from "./query.js";
+import { callersOf, calleesOf, neighborsOf, resolveNodes } from "./query.js";
 import { graphFilePath, nodesInFile, tryLoadGraph } from "./store.js";
 import type { Graph, GraphNode } from "./types.js";
 
@@ -130,16 +130,30 @@ function renderCard(graph: Graph, node: GraphNode): string {
       (n) => n.id !== node.id && n.kind !== "file" && n.kind !== "module",
     );
     const symbolLine = symbols.length > 0 ? ` — symbols: ${nameList(symbols)}` : "";
-    return `- ${node.sourceFile} (file)${symbolLine}`;
+    const importers = neighborsOf(graph, node.id)
+      .filter((n) => n.direction === "in" && n.relation === "imports" && !n.node.external)
+      .map((n) => n.node);
+    const importLine = importers.length > 0 ? `\n  imported by: ${nameList(importers)}` : "";
+    return `- ${node.sourceFile} (file)${symbolLine}${importLine}`;
   }
   const location = node.sourceLocation
     ? `${node.sourceFile}:${node.sourceLocation}`
     : node.sourceFile;
-  const lines = [`- ${node.label} (${node.kind}) — ${location}`];
+  const sig = node.signature ? ` ${node.signature}` : "";
+  const lines = [`- ${node.label}${sig} (${node.kind}) — ${location}`];
   const callers = callersOf(graph, node.id);
   const callees = calleesOf(graph, node.id);
+  const users = neighborsOf(graph, node.id)
+    .filter(
+      (n) =>
+        n.direction === "in" &&
+        (n.relation === "uses" || n.relation === "extends" || n.relation === "implements") &&
+        !n.node.external,
+    )
+    .map((n) => n.node);
   const relations: string[] = [];
   if (callers.length > 0) relations.push(`callers: ${nameList(callers)}`);
+  if (users.length > 0) relations.push(`used by: ${nameList(users)}`);
   if (callees.length > 0) relations.push(`callees: ${nameList(callees)}`);
   if (relations.length > 0) lines.push(`  ${relations.join(" · ")}`);
   return lines.join("\n");

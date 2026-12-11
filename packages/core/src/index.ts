@@ -336,10 +336,18 @@ export {
   godNodes,
   impactOf,
   neighborsOf,
+  renderRepoMap,
   resolveNodes,
   summarize,
   topModules,
 } from "./graph/query.js";
+export {
+  discoverProjectAliases,
+  resolveCrossFileSymbols,
+  resolveInternalImportsWithAliases,
+} from "./graph/resolve.js";
+export type { ProjectAliases } from "./graph/resolve.js";
+export { createGraphMcpServer, startGraphMcpServer } from "./graph/mcp-server.js";
 export type { BlastRadius, Dependent } from "./graph/query.js";
 export type { GraphImpact, GraphOverview, Neighbor, RankedNode } from "./graph/query.js";
 export { estimateTokenCost } from "./usage-cost.js";

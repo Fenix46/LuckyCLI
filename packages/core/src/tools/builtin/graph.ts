@@ -9,6 +9,7 @@ import {
   calleesOf,
   neighborsOf,
   nodesInFile,
+  renderRepoMap,
   resolveNodes,
   suggestNodes,
   summarize,
@@ -120,12 +121,14 @@ export const graphOverviewTool = defineTool({
       .map(([kind, count]) => `${count} ${kind}`)
       .join(", ");
 
+    const repoMap = renderRepoMap(graph, 2_000);
     const parts = [
       `Project graph: ${o.fileCount} files, ${o.nodeCount} nodes, ${o.edgeCount} edges.`,
       `${o.internalNodeCount} project nodes, ${o.externalNodeCount} external dependency nodes.`,
       `Project code by kind: ${kinds}.`,
       section("Most connected symbols (project code)", o.godNodes.map(formatRanked)),
       section("Most used external libraries", o.topModules.map(formatRanked)),
+      ...(repoMap ? [`Repo map (top files & exports):\n${repoMap}`] : []),
     ];
     return { content: parts.join("\n\n") };
   },

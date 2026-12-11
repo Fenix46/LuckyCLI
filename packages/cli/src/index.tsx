@@ -20,6 +20,7 @@ import {
   loadSession,
   renderGraphHtml,
   resolveConfig,
+  startGraphMcpServer,
   tryLoadGraph,
   type Session,
 } from "@luckycli/core";
@@ -168,13 +169,17 @@ async function runGraphCommand(args: string[]): Promise<void> {
   }
 
   const target = rest[0] ?? ".";
+  if (sub === "mcp") {
+    await startGraphMcpServer(target);
+    return;
+  }
   if (sub === "view") {
     await runGraphView(target);
     return;
   }
   if (sub !== "build" && sub !== "rebuild") {
     process.stderr.write(
-      `Unknown graph command "${sub ?? ""}". Usage: lucky graph build|rebuild|view [path]|impact <query> [path]\n`,
+      `Unknown graph command "${sub ?? ""}". Usage: lucky graph build|rebuild|view|mcp [path]|impact <query> [path]\n`,
     );
     process.exit(1);
   }

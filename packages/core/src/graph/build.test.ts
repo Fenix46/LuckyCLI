@@ -630,7 +630,7 @@ export function describe(w: number, h: number): number {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("resolves an imported-function call across files into an AMBIGUOUS calls edge", async () => {
+  it("resolves an imported-function call across files into an INFERRED calls edge", async () => {
     const summary = await buildGraph(root);
     const { nodes, edges } = summary.graph;
 
@@ -642,7 +642,7 @@ export function describe(w: number, h: number): number {
     const resolved = edges.find(
       (e) => e.source === describeFn.id && e.target === areaFn.id && e.relation === "calls",
     );
-    expect(resolved?.confidence).toBe("AMBIGUOUS");
+    expect(resolved?.confidence).toBe("INFERRED");
   });
 });
 

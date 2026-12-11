@@ -124,7 +124,7 @@ lucky acp                               # serve ACP on stdio for Zed / JetBrains
 |---------|-------------|
 | `lucky` | Start the interactive TUI (`-p`, `-m`, `-c`, `--resume [id]`, `--sessions`, `--setup`) |
 | `lucky run <prompt>` | Headless execution (`--file <path>`, `--format text\|json\|jsonl`) |
-| `lucky graph build\|rebuild\|view\|impact` | Build, inspect, or query the tree-sitter knowledge graph |
+| `lucky graph build\|rebuild\|view\|impact\|mcp` | Build, inspect, query, or serve the tree-sitter knowledge graph over MCP |
 | `lucky mcp list\|add\|add-json\|import\|status\|login` | Manage MCP servers |
 | `lucky skill list\|search\|add\|import\|enable\|disable` | Manage `SKILL.md` skills |
 | `lucky verify` · `lucky review [head]` | Run project checks or review the current diff |

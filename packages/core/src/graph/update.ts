@@ -23,11 +23,17 @@ import {
   type CallCandidate,
   type GraphEdge,
   type GraphNode,
+  type ImportBinding,
+  type ReExport,
+  type TypeReference,
   assertValidGraph,
   markExternalNodes,
-  resolveCrossFileCalls,
-  resolveInternalImports,
 } from "./types.js";
+import {
+  discoverProjectAliases,
+  resolveCrossFileSymbols,
+  resolveInternalImportsWithAliases,
+} from "./resolve.js";
 
 export interface UpdateSummary {
   /** Repo-relative files that were re-extracted. */
@@ -81,39 +87,60 @@ async function updateNow(cwd: string, paths: string[]): Promise<UpdateSummary | 
 
   const oldNodeById = new Map(graph.nodes.map((n) => [n.id, n]));
 
-  // Keep everything not owned by a target file (modules are never file-owned).
+  // Also refresh direct 1-hop importers so renamed/added exports stay wired
+  // without requiring a full rebuild. Cap at 30 to keep incremental edits fast.
+  const targetFileIds = new Set<string>();
+  for (const node of graph.nodes) {
+    if (node.kind === "file" && targets.has(node.sourceFile)) targetFileIds.add(node.id);
+  }
+  const extractSet = new Set(targets);
+  let importerCount = 0;
+  for (const edge of graph.edges) {
+    if (edge.relation !== "imports" || !targetFileIds.has(edge.target)) continue;
+    const srcNode = oldNodeById.get(edge.source);
+    if (srcNode?.kind === "file" && !extractSet.has(srcNode.sourceFile) && importerCount < 30) {
+      extractSet.add(srcNode.sourceFile);
+      importerCount++;
+    }
+  }
+
+  // Keep everything not owned by a re-extracted file (modules are never file-owned).
   const nodes = new Map<string, GraphNode>();
   for (const node of graph.nodes) {
-    if (!targets.has(node.sourceFile)) nodes.set(node.id, node);
+    if (!extractSet.has(node.sourceFile)) nodes.set(node.id, node);
   }
-  // Keep edges whose source isn't owned by a target file (these get re-emitted).
+  // Keep edges whose source isn't owned by a re-extracted file (these get re-emitted).
   const candidateEdges: GraphEdge[] = graph.edges.filter((edge) => {
     const src = oldNodeById.get(edge.source);
-    return src ? !targets.has(src.sourceFile) : false;
+    return src ? !extractSet.has(src.sourceFile) : false;
   });
 
   const updated: string[] = [];
   const removed: string[] = [];
   const callCandidates: CallCandidate[] = [];
-  for (const rel of targets) {
+  const importBindings: ImportBinding[] = [];
+  const reExports: ReExport[] = [];
+  const typeRefs: TypeReference[] = [];
+  for (const rel of extractSet) {
+    const isDirectTarget = targets.has(rel);
     const language = languageForPath(rel);
     const extractor = language ? extractorFor(language) : undefined;
     if (!language || !extractor) {
-      removed.push(rel);
+      if (isDirectTarget) removed.push(rel);
       continue;
     }
     let source: string;
     try {
       source = await readFile(join(root, rel), "utf8");
     } catch {
-      removed.push(rel); // deleted or unreadable: stays removed
+      if (isDirectTarget) removed.push(rel);
       continue;
     }
     let parsed: Awaited<ReturnType<typeof parse>>;
     try {
       parsed = await parse(language, source);
     } catch {
-      removed.push(rel);
+      if (isDirectTarget) removed.push(rel);
       continue;
     }
     try {
@@ -121,7 +148,10 @@ async function updateNow(cwd: string, paths: string[]): Promise<UpdateSummary | 
       for (const node of extraction.nodes) nodes.set(node.id, node);
       for (const edge of extraction.edges) candidateEdges.push(edge);
       if (extraction.callCandidates) callCandidates.push(...extraction.callCandidates);
-      updated.push(rel);
+      if (extraction.importBindings) importBindings.push(...extraction.importBindings);
+      if (extraction.reExports) reExports.push(...extraction.reExports);
+      if (extraction.typeRefs) typeRefs.push(...extraction.typeRefs);
+      if (isDirectTarget) updated.push(rel);
     } finally {
       parsed.dispose();
     }
@@ -141,16 +171,16 @@ async function updateNow(cwd: string, paths: string[]): Promise<UpdateSummary | 
   graph.nodes = [...nodes.values()];
   graph.edges = edges;
 
-  // Same passes as the full build, so an incremental update can't re-dirty the
-  // graph: rewrite relative imports to real file nodes (dropping their stubs),
-  // then re-flag the remaining unresolved `module` nodes as external libraries.
-  resolveInternalImports(graph);
+  const aliases = discoverProjectAliases(root);
+  resolveInternalImportsWithAliases(graph, aliases);
   markExternalNodes(graph.nodes);
-  // Re-resolve cross-file calls originating from the re-extracted files against
-  // the WHOLE graph (their callee may live in a file that didn't change) — see
-  // resolveCrossFileCalls. Candidates aren't persisted, so this is the only
-  // chance to recompute them; edges from unaffected files are untouched above.
-  resolveCrossFileCalls(graph, callCandidates);
+  resolveCrossFileSymbols(graph, {
+    callCandidates,
+    importBindings,
+    reExports,
+    typeRefs,
+    aliases,
+  });
 
   // Prune module nodes that no longer have any edge (no longer imported).
   const incident = new Set<string>();

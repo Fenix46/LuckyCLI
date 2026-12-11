@@ -17,6 +17,7 @@ import {
   type Extraction,
   type GraphEdge,
   type GraphNode,
+  type TypeReference,
   makeNodeId,
 } from "../types.js";
 import type { Extractor, ExtractorContext } from "./types.js";
@@ -77,6 +78,7 @@ function extractGo(ctx: ExtractorContext): Extraction {
   const seenEdges = new Set<string>();
   const callables = new Map<string, string>();
   const callCandidates: CallCandidate[] = [];
+  const typeRefs: TypeReference[] = [];
 
   const fid = fileId(path);
   addNode({ id: fid, label: basename(path), kind: "file", sourceFile: path });
@@ -100,7 +102,15 @@ function extractGo(ctx: ExtractorContext): Extraction {
     qualified: string,
   ): string {
     const id = symbolId(path, qualified);
-    addNode({ id, label: name, kind, sourceFile: path, sourceLocation: lineLabel(node) });
+    const exported = /^[A-Z]/.test(name);
+    addNode({
+      id,
+      label: name,
+      kind,
+      sourceFile: path,
+      sourceLocation: lineLabel(node),
+      ...(exported ? { exported: true } : {}),
+    });
     addEdge({ source: parentId, target: id, relation: "defines", confidence: "EXTRACTED" });
     return id;
   }
@@ -195,7 +205,12 @@ function extractGo(ctx: ExtractorContext): Extraction {
   }
   calls(root, undefined, new Map());
 
-  return { nodes, edges, ...(callCandidates.length ? { callCandidates } : {}) };
+  return {
+    nodes,
+    edges,
+    ...(callCandidates.length ? { callCandidates } : {}),
+    ...(typeRefs.length ? { typeRefs } : {}),
+  };
 }
 
 export const goExtractor: Extractor = { language: "go", extract: extractGo };

@@ -21,12 +21,18 @@ import {
   type Graph,
   type GraphEdge,
   type GraphNode,
+  type ImportBinding,
+  type ReExport,
+  type TypeReference,
   assertValidGraph,
   emptyGraph,
   markExternalNodes,
-  resolveCrossFileCalls,
-  resolveInternalImports,
 } from "./types.js";
+import {
+  discoverProjectAliases,
+  resolveCrossFileSymbols,
+  resolveInternalImportsWithAliases,
+} from "./resolve.js";
 
 export interface BuildProgress {
   /** Repo-relative path being processed. */
@@ -62,6 +68,9 @@ export async function buildGraph(cwd: string, options: BuildOptions = {}): Promi
   const nodes = new Map<string, GraphNode>();
   const rawEdges: GraphEdge[] = [];
   const callCandidates: CallCandidate[] = [];
+  const importBindings: ImportBinding[] = [];
+  const reExports: ReExport[] = [];
+  const typeRefs: TypeReference[] = [];
   const skipped: { file: string; reason: string }[] = [];
 
   let index = 0;
@@ -93,6 +102,9 @@ export async function buildGraph(cwd: string, options: BuildOptions = {}): Promi
       for (const node of extraction.nodes) nodes.set(node.id, node);
       rawEdges.push(...extraction.edges);
       if (extraction.callCandidates) callCandidates.push(...extraction.callCandidates);
+      if (extraction.importBindings) importBindings.push(...extraction.importBindings);
+      if (extraction.reExports) reExports.push(...extraction.reExports);
+      if (extraction.typeRefs) typeRefs.push(...extraction.typeRefs);
     } catch (err) {
       skipped.push({ file: file.relPath, reason: `extract failed: ${errorMessage(err)}` });
     } finally {
@@ -126,11 +138,16 @@ export async function buildGraph(cwd: string, options: BuildOptions = {}): Promi
   // so queries can separate project code from its dependencies. Order matters:
   // resolution removes internal stubs before marking, so only true externals
   // stay flagged.
-  resolveInternalImports(graph);
+  const aliases = discoverProjectAliases(root);
+  resolveInternalImportsWithAliases(graph, aliases);
   markExternalNodes(graph.nodes);
-  // Cross-file `calls` edges (see resolveCrossFileCalls): needs every file's
-  // symbols in the graph, so it runs last, once the whole project is merged.
-  resolveCrossFileCalls(graph, callCandidates);
+  resolveCrossFileSymbols(graph, {
+    callCandidates,
+    importBindings,
+    reExports,
+    typeRefs,
+    aliases,
+  });
   assertValidGraph(graph);
 
   return {

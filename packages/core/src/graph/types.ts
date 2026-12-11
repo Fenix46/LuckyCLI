@@ -34,6 +34,8 @@ export const NODE_KINDS = [
   "method",
   "class",
   "interface",
+  "type",
+  "enum",
   "variable",
   "symbol",
 ] as const;
@@ -75,6 +77,10 @@ export const GraphNodeSchema = z
      * towns") while still showing how they connect.
      */
     external: z.boolean().optional(),
+    /** Compact one-line signature (e.g. `(prompt: string) => Promise<void>`). */
+    signature: z.string().optional(),
+    /** True when the symbol is explicitly exported / public in its module. */
+    exported: z.boolean().optional(),
   })
   .strict();
 export type GraphNode = z.infer<typeof GraphNodeSchema>;
@@ -140,6 +146,49 @@ export const CallCandidateSchema = z
   .strict();
 export type CallCandidate = z.infer<typeof CallCandidateSchema>;
 
+/** Named/default/namespace import binding within a single file (in-memory only). */
+export const ImportBindingSchema = z
+  .object({
+    /** File node id where the import appears. */
+    fileId: z.string().min(1),
+    /** Local identifier bound in this file (e.g. `MyAgent` in `import { Agent as MyAgent }`). */
+    localName: z.string().min(1),
+    /** Exported name in the target module (`*` for namespace, `default` for default). */
+    importedName: z.string().min(1),
+    /** Raw module specifier as written in source (e.g. `./agent.js`, `@luckycli/core`). */
+    specifier: z.string().min(1),
+  })
+  .strict();
+export type ImportBinding = z.infer<typeof ImportBindingSchema>;
+
+/** Re-export edge from a barrel file (in-memory only). */
+export const ReExportSchema = z
+  .object({
+    /** File node id of the barrel/re-exporting file. */
+    fileId: z.string().min(1),
+    /** Raw module specifier being re-exported from. */
+    specifier: z.string().min(1),
+    /** Exported name (`*` for `export * from ...`). */
+    exportedName: z.string().min(1),
+    /** Original name in the target module (`*` for `export * from ...`). */
+    originalName: z.string().min(1),
+  })
+  .strict();
+export type ReExport = z.infer<typeof ReExportSchema>;
+
+/** Unresolved class/interface/type reference (extends, implements, new Foo()). */
+export const TypeReferenceSchema = z
+  .object({
+    /** Source symbol/file node id referencing the target. */
+    sourceId: z.string().min(1),
+    /** Target type/class/interface name as written in source. */
+    targetName: z.string().min(1),
+    /** Relationship kind. */
+    relation: z.enum(["extends", "implements", "uses"]),
+  })
+  .strict();
+export type TypeReference = z.infer<typeof TypeReferenceSchema>;
+
 /** An extractor's output for a single file, before graph assembly. */
 export const ExtractionSchema = z
   .object({
@@ -147,6 +196,12 @@ export const ExtractionSchema = z
     edges: z.array(GraphEdgeSchema),
     /** Cross-file call sites to resolve once the whole graph is assembled. */
     callCandidates: z.array(CallCandidateSchema).optional(),
+    /** Named import bindings for import-aware cross-file resolution. */
+    importBindings: z.array(ImportBindingSchema).optional(),
+    /** Barrel re-exports for transitive symbol resolution. */
+    reExports: z.array(ReExportSchema).optional(),
+    /** Unresolved extends / implements / instantiation (`new Foo()`) references. */
+    typeRefs: z.array(TypeReferenceSchema).optional(),
   })
   .strict();
 export type Extraction = z.infer<typeof ExtractionSchema>;

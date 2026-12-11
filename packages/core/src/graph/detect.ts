@@ -6,7 +6,7 @@
  * extractor should handle it. Reuses LuckyCLI's existing file walker so we
  * honour the same ignore rules as the search tools.
  */
-import { extname } from "node:path";
+import { basename, extname } from "node:path";
 import { PROJECT_MEMORY_DIR } from "../project-memory.js";
 import { walkFiles } from "../tools/builtin/fs-search.js";
 import type { GraphLanguage } from "./extract/parser.js";
@@ -65,9 +65,38 @@ export interface DetectedFile {
   language: GraphLanguage;
 }
 
+const IGNORED_SEGMENTS = new Set([
+  PROJECT_MEMORY_DIR,
+  ".claude",
+  ".antigravitycli",
+  "vendor",
+]);
+
+const IGNORED_BASENAMES = new Set([
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "bun.lock",
+  "cargo.lock",
+  "poetry.lock",
+  "composer.lock",
+]);
+
+function isIgnoredPath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, "/");
+  const segments = normalized.split("/");
+  if (segments.some((seg) => IGNORED_SEGMENTS.has(seg))) return true;
+  const base = basename(normalized).toLowerCase();
+  if (IGNORED_BASENAMES.has(base)) return true;
+  if (base.endsWith(".min.js") || base.endsWith(".d.ts")) return true;
+  return false;
+}
+
 /**
- * Walk `root` and yield every file an extractor can handle. The project's own
- * `.lucky/` directory is skipped so the graph never ingests its own output.
+ * Walk `root` and yield every file an extractor can handle. Junk directories
+ * (`.lucky/`, `.claude/`, `vendor/` at any depth) and lockfiles are skipped so
+ * the graph stays focused on project source code.
  */
 export async function* detectFiles(
   root: string,
@@ -76,9 +105,7 @@ export async function* detectFiles(
 ): AsyncGenerator<DetectedFile> {
   for await (const file of walkFiles(root, signal)) {
     if (excludes.some((exclude) => file.relPath === exclude || file.relPath.startsWith(`${exclude}/`))) continue;
-    if (file.relPath === PROJECT_MEMORY_DIR || file.relPath.startsWith(`${PROJECT_MEMORY_DIR}/`)) {
-      continue;
-    }
+    if (isIgnoredPath(file.relPath)) continue;
     const language = languageForPath(file.relPath);
     if (language) {
       yield { relPath: file.relPath, absPath: file.absPath, language };

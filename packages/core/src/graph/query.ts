@@ -285,6 +285,70 @@ export function summarize(graph: Graph, limit = 10): GraphOverview {
   };
 }
 
+/**
+ * Compact, Aider-style repository map of the most central non-test files and
+ * their exported symbols + signatures, bounded to `maxChars`. Gives an agent
+ * instant architectural orientation in one call.
+ */
+export function renderRepoMap(graph: Graph, maxChars = 2_400): string {
+  const incomingImports = new Map<string, number>();
+  const symDegree = degrees(graph);
+  for (const edge of graph.edges) {
+    if (edge.relation === "imports") {
+      incomingImports.set(edge.target, (incomingImports.get(edge.target) ?? 0) + 1);
+    }
+  }
+
+  const symbolsByFile = new Map<string, GraphNode[]>();
+  for (const node of graph.nodes) {
+    if (node.external || node.kind === "file" || node.kind === "module") continue;
+    const list = symbolsByFile.get(node.sourceFile) ?? [];
+    list.push(node);
+    symbolsByFile.set(node.sourceFile, list);
+  }
+
+  const isTestFile = (p: string) => /\.(test|spec)\.[a-z]+$/i.test(p) || p.includes("__tests__/");
+
+  const rankedFiles = graph.nodes
+    .filter((n) => n.kind === "file" && !n.external && !isTestFile(n.sourceFile))
+    .map((file) => {
+      const syms = symbolsByFile.get(file.sourceFile) ?? [];
+      const importsScore = (incomingImports.get(file.id) ?? 0) * 3;
+      const degScore = syms.reduce((s, n) => s + (symDegree.get(n.id) ?? 0), 0);
+      return { file, syms, score: importsScore + degScore };
+    })
+    .filter((f) => f.syms.length > 0 && f.score > 0)
+    .sort((a, b) => b.score - a.score || a.file.sourceFile.localeCompare(b.file.sourceFile));
+
+  if (rankedFiles.length === 0) return "";
+
+  const lines: string[] = [];
+  let used = 0;
+
+  for (const { file, syms } of rankedFiles) {
+    const exported = syms.filter((s) => s.exported);
+    const chosen = (exported.length > 0 ? exported : syms)
+      .filter((s) => s.kind !== "method")
+      .sort((a, b) => (symDegree.get(b.id) ?? 0) - (symDegree.get(a.id) ?? 0))
+      .slice(0, 6);
+    if (chosen.length === 0) continue;
+
+    const blockLines = [file.sourceFile];
+    for (const sym of chosen) {
+      const sig = sym.signature ? sym.signature : "";
+      blockLines.push(`  ${sym.kind} ${sym.label}${sig}`);
+    }
+    const block = blockLines.join("\n");
+    if (used + block.length + 1 > maxChars) {
+      if (lines.length > 0) break;
+    }
+    lines.push(block);
+    used += block.length + 1;
+  }
+
+  return lines.join("\n");
+}
+
 function nodesFor(graph: Graph, ids: string[]): GraphNode[] {
   const out: GraphNode[] = [];
   for (const id of ids) {

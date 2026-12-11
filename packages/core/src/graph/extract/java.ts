@@ -17,6 +17,7 @@ import {
   type Extraction,
   type GraphEdge,
   type GraphNode,
+  type TypeReference,
   makeNodeId,
 } from "../types.js";
 import type { Extractor, ExtractorContext } from "./types.js";
@@ -52,6 +53,7 @@ function extractJava(ctx: ExtractorContext): Extraction {
   const seenNodes = new Set<string>();
   const seenEdges = new Set<string>();
   const callCandidates: CallCandidate[] = [];
+  const typeRefs: TypeReference[] = [];
 
   const fid = fileId(path);
   addNode({ id: fid, label: basename(path), kind: "file", sourceFile: path });
@@ -85,6 +87,20 @@ function extractJava(ctx: ExtractorContext): Extraction {
     const name = node.childForFieldName("name")?.text;
     if (!name) return;
     const typeId = defineSymbol(name, kind, node, fid, name);
+    const superclass = node.childForFieldName("superclass");
+    if (superclass) {
+      const base = superclass.namedChildren[0]?.text?.replace(/<.*$/, "");
+      if (base) typeRefs.push({ sourceId: typeId, targetName: base, relation: "extends" });
+    }
+    const ifaces = node.childForFieldName("interfaces");
+    if (ifaces) {
+      for (const t of ifaces.namedChildren) {
+        for (const inner of t?.type === "type_list" ? t.namedChildren : [t]) {
+          const iface = inner?.text?.replace(/<.*$/, "");
+          if (iface) typeRefs.push({ sourceId: typeId, targetName: iface, relation: "implements" });
+        }
+      }
+    }
     const body = node.childForFieldName("body");
     for (const member of body?.namedChildren ?? []) {
       if (!member) continue;
@@ -176,7 +192,12 @@ function extractJava(ctx: ExtractorContext): Extraction {
   }
   calls(root, undefined, undefined, new Map());
 
-  return { nodes, edges, ...(callCandidates.length ? { callCandidates } : {}) };
+  return {
+    nodes,
+    edges,
+    ...(callCandidates.length ? { callCandidates } : {}),
+    ...(typeRefs.length ? { typeRefs } : {}),
+  };
 }
 
 export const javaExtractor: Extractor = { language: "java", extract: extractJava };

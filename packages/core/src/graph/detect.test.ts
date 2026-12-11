@@ -36,8 +36,14 @@ describe("detect", () => {
       await mkdir(join(root, "src"), { recursive: true });
       await mkdir(join(root, "node_modules", "pkg"), { recursive: true });
       await mkdir(join(root, ".lucky", "graph"), { recursive: true });
+      await mkdir(join(root, "packages", "cli", ".lucky", "graph"), { recursive: true });
+      await mkdir(join(root, "src", "vendor"), { recursive: true });
       await writeFile(join(root, "src", "a.ts"), "export const a = 1;\n");
       await writeFile(join(root, "src", "b.py"), "x = 1\n");
+      await writeFile(join(root, "package-lock.json"), "{}\n");
+      await writeFile(join(root, "src", "types.d.ts"), "export type X = number;\n");
+      await writeFile(join(root, "src", "vendor", "lib.ts"), "export const v = 1;\n");
+      await writeFile(join(root, "packages", "cli", ".lucky", "graph", "graph.json"), "{}\n");
       await writeFile(join(root, "README.md"), "# hi\n");
       await writeFile(join(root, "node_modules", "pkg", "dep.js"), "module.exports = 1;\n");
       await writeFile(join(root, ".lucky", "graph", "graph.json"), "{}\n");
